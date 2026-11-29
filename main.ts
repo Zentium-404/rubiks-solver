@@ -30,7 +30,7 @@ const write = (id, moves) => {
   writeFileSync(join(O, id, 'solution.txt'), (moves ?? []).map(moveName).join(' ') + '\n');
 };
 
-const TOTAL = 1_200_000_000;
+const TOTAL = 750_000_000;
 let spent = 0;
 
 // runPair: continue axis (i, a) from where it stopped, only hunting solutions shorter than the current best
