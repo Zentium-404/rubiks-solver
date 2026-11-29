@@ -439,14 +439,16 @@ function phase1(depth, togo, flip, twist, slice, last, cube, ref) {
 }
 
 /**
- * Best solution of `cube` the search finds within `nodes` nodes: phase 1 to depth at most `cap`, phase 2 within
- * the moves left. {moves, nodes, exhausted}: exhausted is true when the search completed inside the budget.
+ * Best solution of `cube` the search finds within `nodes` nodes: phase-1 depths `d1start..cap`, skipping depths
+ * that cannot beat `targetLen` (callers pass their current best length + 1). Returns {moves, nodes, d1done}:
+ * d1done is the highest phase-1 depth fully explored before the budget ran out (caller resumes from d1done + 1);
+ * exhausted is true when every depth up to the cap completed inside the budget.
  */
-export function solveAxis(cube, nodes, cap, maxLength = 22) {
+export function solveAxis(cube, nodes, cap, targetLen = 23, d1start = 0) {
   NODES = nodes;
   stop = false;
   spent = 0;
-  const ref = { best: null, len: maxLength + 1, fr0: COORD.FRtoBR.get(cube), par0: 0, ul0: COORD.URtoUL.get(cube), df0: COORD.UBtoDF.get(cube) };
+  const ref = { best: null, len: targetLen, fr0: COORD.FRtoBR.get(cube), par0: 0, ul0: COORD.URtoUL.get(cube), df0: COORD.UBtoDF.get(cube) };
   const cp = cube.cp;
   let par = 0;
   for (let i = 7; i >= 1; i--) for (let j = i - 1; j >= 0; j--) if (cp[j] > cp[i]) par++;
@@ -454,6 +456,11 @@ export function solveAxis(cube, nodes, cap, maxLength = 22) {
   const flip0 = COORD.flip.get(cube);
   const twist0 = COORD.twist.get(cube);
   const slice0 = (ref.fr0 / 24) | 0;
-  for (let d1 = 0; d1 <= Math.min(cap, ref.len - 1) && !stop; d1++) phase1(0, d1, flip0, twist0, slice0, 6, cube, ref);
-  return { moves: ref.best, nodes: spent, exhausted: spent <= nodes };
+  let d1done = d1start - 1;
+  const d1max = Math.min(cap, targetLen - 1);
+  for (let d1 = d1start; d1 <= d1max && !stop; d1++) {
+    phase1(0, d1, flip0, twist0, slice0, 6, cube, ref);
+    if (!stop) d1done = d1;
+  }
+  return { moves: ref.best, nodes: spent, d1done, exhausted: d1done >= d1max };
 }
