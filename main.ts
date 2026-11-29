@@ -41,7 +41,7 @@ for (let i = 0; i < N; i++) {
 
 // improving rounds on all three axes; instances whose axis search already completed skip the round,
 // so their budget flows to the axes still searching
-const TOTAL = 1_050_000_000;
+const TOTAL = 500_000_000;
 const done = ids.map(() => [false, false, false]);
 let spent = 0;
 const runPair = (i, a, budget) => {
