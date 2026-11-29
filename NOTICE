@@ -1,0 +1,7 @@
+This entry derives its cube model and two-phase search from cubejs 1.3.2 (MIT,
+https://github.com/ldez/cubejs, "Copyright (c) 2013-2017 Petri Lehtinen
+<petri@digip.org>", "Copyright (c) 2018 Ludovic Fernandez"), ported to an ES
+module on typed arrays as in make.fun's two-phase 1.0.0 house baseline, and
+extends that baseline's driver with: whole-cube rotations (three search axes
+per instance with solutions conjugated back), a phase-2 depth cap, per-search
+phase-1 depth caps, and a node-budgeted improving schedule across the set.
