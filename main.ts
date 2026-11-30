@@ -4,14 +4,16 @@
 //
 // Budget schedule (all measured, see git history):
 // - The resume protocol restarts an interrupted phase-1 depth from scratch, so a chunk smaller than the sweep it
-//   interrupts is pure waste: shallow sweeps get 50M chunks (they finish depths 0..12), deep sweeps get 500M
-//   chunks (a depth-13 sweep costs 150-450M). A pair that stalls inside a shallow chunk is finished by a later
-//   deep call, or dropped when less than one sweep's cost remains.
+//   interrupts is pure waste: shallow sweeps get 50M chunks (they finish depths 0..12 for ~30 pair-axes), deep
+//   sweeps get 500M chunks (a depth-13 sweep costs 150-450M).
 // - quick pass: tiny budgets, any axis, until every instance has an answer.
-// - shallow sweeps (depths 0..12) on every instance/axis: cheap answers and the score floor.
-// - deep sweeps (depth 13): one 500M call per pair per round, weakest instance first, rotated axis first; pairs
-//   whose shallow sweeps are complete come first (one call finishes their depth-13 sweep).
-// - final gambles: early-exit depth-14 sweeps on the weakest instances with whatever budget is left.
+// - shallow sweeps (depths 0..12) on every instance/axis, weakest first: cheap answers and the score floor.
+// - deep sweeps (depth 13), two passes over the weakest-first pairs, on instances at 18+ moves
+//   except those at exactly 19 (measured: a 19-best instance whose depth-12 sweeps are complete has its next win
+//   at depth 14, not 13 — those go straight to the gamble); the first find ends an instance's deep phase (a
+//   second find at the same depth is far rarer than a fresh win elsewhere).
+// - final gambles: early-exit sweeps on the weakest instances (19s sweep depths 13..14 in one 800M call hunting
+//   their 18; instances the deep phase improved hunt one more at depth 14) with whatever budget is left.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Cube, moveName } from './cube.mjs';
@@ -41,14 +43,14 @@ const write = (id, moves) => {
   writeFileSync(join(O, id, 'solution.txt'), (moves ?? []).map(moveName).join(' ') + '\n');
 };
 
-const TOTAL = 2_300_000_000;
+const TOTAL = 2_430_000_000;
 const DEEP_CHUNK = 500_000_000; // larger than any single phase-1 depth-13 sweep
-const GAMBLE_CHUNK = 800_000_000; // early-exit depth-14 attempt
+const GAMBLE_CHUNK = 800_000_000; // early-exit depth-13..14 attempt
 let spent = 0;
 
 // runPair: continue axis (i, a) from where it stopped. Deep sweeps hunt strictly shorter solutions (a tight
 // target saves ~25% of the phase-2 work); shallow sweeps also accept the current best, which empirically lets
-// the expensive depth-12 sweeps finish inside their chunk.
+// the expensive sweeps finish inside their chunk.
 const runPair = (i, a, budget, cap = CAP, earlyStop = false, loose = false) => {
   const left = Math.min(budget, TOTAL - spent);
   if (left <= 0 || nextD1[i][a] > cap) return null;
@@ -64,6 +66,11 @@ const runPair = (i, a, budget, cap = CAP, earlyStop = false, loose = false) => {
   }
   nextD1[i][a] = r.nodes === 0 ? cap + 1 : r.d1done + 1;
   return r;
+};
+
+// mark an instance's deep phase done: its axes move to the depth-14 gamble
+const endDeep = (i) => {
+  for (let a = 0; a < 3; a++) nextD1[i][a] = Math.max(nextD1[i][a], CAP + 1);
 };
 
 const weakestFirst = () => {
@@ -102,36 +109,40 @@ for (const a of [0, 1, 2]) {
   }
 }
 
-// deep sweeps (depth 13): one 500M call per pair per round; pairs whose shallow sweeps are complete come first
+// deep sweeps (depth 13) without early stop — a sweep keeps hunting inside itself for shorter answers, which is
+// where instances at 20+ moves found their wins — two passes over the weakest-first pairs; instances at exactly
+// 19 whose depth-12 sweeps are complete go straight to the gamble (their next win lives at depth 14)
+const inDeepPool = (i) => best[i].len >= 18 && best[i].len !== 19;
 const axRank = (a: number) => (a === 1 ? 0 : a === 0 ? 1 : 2);
-for (let round = 0; round < 20 && spent < TOTAL; round++) {
+for (let pass = 0; pass < 2 && spent < TOTAL; pass++) {
   const pairs = [];
   for (const i of weakestFirst()) {
+    if (!inDeepPool(i)) continue;
     for (const a of [1, 0, 2]) {
       if (nextD1[i][a] <= CAP) pairs.push({ i, a, cls: nextD1[i][a] === CAP ? 0 : 1 });
     }
   }
   pairs.sort((x, y) => x.cls - y.cls || best[y.i].len - best[x.i].len || axRank(x.a) - axRank(y.a) || x.i - y.i);
-  let did = false;
   for (const p of pairs) {
-    if (spent >= TOTAL) break;
-    const left = TOTAL - spent;
-    const r = runPair(p.i, p.a, DEEP_CHUNK);
-    did = true;
-    if (r && r.d1done < CAP && left < DEEP_CHUNK) nextD1[p.i][p.a] = CAP + 1; // cannot finish, do not retry
+    if (spent >= TOTAL || TOTAL - spent < 90_000_000) break; // a sweep under 90M left cannot even start to pay
+    const r = runPair(p.i, p.a, DEEP_CHUNK, CAP, false);
+    if (r && r.moves) endDeep(p.i); // one deep find per instance; the gamble phase hunts the next one
+    else if (r && r.d1done < CAP) nextD1[p.i][p.a] = CAP + 1; // unfinished inside the chunk: do not retry
   }
-  if (!did) break;
 }
 
-// final gambles: early-exit depth-14 sweeps on the weakest instances, one call per pair
-for (let round = 0; round < 3; round++) {
+// final gambles: early-exit sweeps on the weakest instances; a 19-best instance sweeps depths 13..14 in one call,
+// an instance the deep phase improved sweeps depth 14 alone. One call per pair per round, no full-chunk retries.
+for (let round = 0; round < 4 && spent < TOTAL; round++) {
+  if (TOTAL - spent < 200_000_000) break; // a partial gamble cannot finish; do not burn the tail
   let did = false;
   for (const i of weakestFirst()) {
-    for (const a of [0, 1, 2]) {
-      if (spent >= TOTAL || best[i].len <= 17) break;
+    if (best[i].len < 19) break;
+    for (const a of [1, 0, 2]) {
+      if (spent >= TOTAL || nextD1[i][a] > 14) continue;
       const r = runPair(i, a, GAMBLE_CHUNK, 14, true);
       did = true;
-      if (r && !r.moves && r.nodes >= GAMBLE_CHUNK - 1) break; // a full gamble chunk found nothing here
+      if (r && (!r.moves || r.nodes >= GAMBLE_CHUNK - 1)) nextD1[i][a] = 15; // a full gamble found nothing here
     }
   }
   if (!did) break;
